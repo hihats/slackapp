@@ -27,6 +27,15 @@ python -m pytest tests/ -v
 2. **Design Review**: Present a high-level design and get user approval
 3. **Implementation**: Only proceed after receiving explicit approval for both requirements and design
 
+### Public Repository
+
+This repository is public. Real data from the workspace must not appear in anything pushed to GitHub:
+no real Slack user/channel IDs, channel names, or the content of messages,
+in code, tests, commit messages, PR descriptions, review replies, or issues.
+Use placeholders such as `C1`, `U1`, `general`. Outputs under `outputs/` are git-ignored and may hold real data.
+
+(Why: a commit message once carried a real channel name and had to be rewritten with a force push after it was already public.)
+
 ### Code Organization
 
 - Keep `main()` simple — orchestration only, extract complex logic into separate functions
