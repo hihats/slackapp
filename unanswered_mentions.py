@@ -185,10 +185,26 @@ def get_messages_with_mentions(client, channel_id, mentioned_user_id, days_ago):
         print(f"メッセージ取得エラー ({channel_id}): {e}")
         return []
 
-def _reaction_by(message, user_id):
-    """本人が付けたリアクション名を返す。"""
-    return next((r["name"] for r in message.get("reactions", [])
-                 if user_id in r.get("users", [])), None)
+# 了承・確認の意味にもなる :ok_hand: などは含めない。含めると依頼への返信が要る件を取りこぼす
+CLOSING_REACTION_PREFIXES = ("done",)
+CLOSING_REACTION_NAMES = {"white_check_mark", "heavy_check_mark", "ballot_box_with_check"}
+
+
+def _reactions_by(message, user_id):
+    """本人が付けたリアクション名（肌色指定を除く）を返す。"""
+    return [r["name"].split("::")[0] for r in message.get("reactions", [])
+            if user_id in r.get("users", [])]
+
+
+def _is_closing_reaction(name):
+    return name in CLOSING_REACTION_NAMES or name.startswith(CLOSING_REACTION_PREFIXES)
+
+
+def _reaction_only(reactions):
+    """返信がなく、終止符系でないリアクションだけのときの結果。"""
+    if reactions:
+        return False, "reaction_only", reactions[0]
+    return False, None, None
 
 
 def _thread_ts_of(message):
@@ -219,9 +235,10 @@ def _followup_by(client, channel_id, message_ts, user_id):
 
 def check_user_reactions_and_replies(client, channel_id, message, mentioned_user_id):
     """メッセージに対してメンションされたユーザーがリアクションや返信をしているか確認"""
-    reaction = _reaction_by(message, mentioned_user_id)
-    if reaction:
-        return True, "reaction", reaction
+    reactions = _reactions_by(message, mentioned_user_id)
+    closing = next((n for n in reactions if _is_closing_reaction(n)), None)
+    if closing:
+        return True, "reaction", closing
     try:
         reply = _reply_after(client, channel_id, _thread_ts_of(message),
                              message["ts"], mentioned_user_id)
@@ -232,7 +249,7 @@ def check_user_reactions_and_replies(client, channel_id, message, mentioned_user
             return True, "followup", followup.get("text", "")[:100]
     except SlackApiError as e:
         print(f"返信チェックエラー: {e}")
-    return False, None, None
+    return _reaction_only(reactions)
 
 def get_user_info(client, user_id):
     """ユーザー情報を取得"""
@@ -255,9 +272,12 @@ def _user_summary(user_id, info):
             "real_name": info.get("real_name", "")}
 
 
-def format_message_data(message, channel_id, channel_name, mentioned_user_info, author_info):
-    """メッセージデータをフォーマット"""
+def format_message_data(message, channel_id, channel_name, mentioned_user_info, author_info,
+                        reaction=None):
+    """メッセージデータをフォーマット。reaction は本人がリアクションだけで済ませた件の名前"""
     return {
+        # 返信が要るか人が確かめるため。終止符系でないリアクションだけの件に入る
+        "reaction": reaction,
         "channel_id": channel_id,
         "channel_name": channel_name or channel_id,
         "timestamp": message["ts"],
@@ -367,7 +387,7 @@ def search_mentions_by_channel(client, channels, mentioned_user_id, days, mentio
                 print(f"    進捗: {j}/{len(messages_with_mentions)}")
             
             # ユーザーが反応しているかチェック
-            has_response, _, _ = check_user_reactions_and_replies(
+            has_response, kind, detail = check_user_reactions_and_replies(
                 client, channel_id, message, mentioned_user_id
             )
             
@@ -377,7 +397,8 @@ def search_mentions_by_channel(client, channels, mentioned_user_id, days, mentio
                 
                 # 未回答メッセージとして記録
                 formatted_message = format_message_data(
-                    message, channel_id, channel_name, mentioned_user_info, author_info
+                    message, channel_id, channel_name, mentioned_user_info, author_info,
+                    reaction=detail if kind == "reaction_only" else None
                 )
                 channel_unanswered.append(formatted_message)
             

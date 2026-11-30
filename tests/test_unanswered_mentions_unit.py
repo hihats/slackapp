@@ -3,6 +3,8 @@
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from unanswered_mentions import (
     check_user_reactions_and_replies,
     format_message_data,
@@ -38,6 +40,45 @@ class TestCheckUserReactionsAndReplies:
 
         assert (answered, kind) == (True, "reply")
 
+    @pytest.mark.parametrize("name", ["done", "done3", "white_check_mark", "heavy_check_mark",
+                                      "ballot_box_with_check", "white_check_mark::skin-tone-2"])
+    def test_closing_reaction_is_answered(self, _replies, _history, name):
+        """終止符系のリアクションは返信がなくても回答済み"""
+        mention = {"ts": "200.0", "user": "U2", "text": "<@U1> 教えて",
+                   "reactions": [{"name": name, "users": ["U1"]}]}
+
+        answered, kind, _ = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert (answered, kind) == (True, "reaction")
+
+    def test_non_closing_reaction_only_is_unanswered_with_reaction_name(self, _replies, _history):
+        """終止符系でないリアクションだけなら未回答とし、リアクション名を返す（肌色指定は除く）"""
+        mention = {"ts": "200.0", "user": "U2", "text": "<@U1> 教えて",
+                   "reactions": [{"name": "ok_hand::skin-tone-2", "users": ["U1"]}]}
+
+        result = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert result == (False, "reaction_only", "ok_hand")
+
+    def test_others_closing_reaction_is_ignored(self, _replies, _history):
+        """他人が付けた done は本人の対応にならない"""
+        mention = {"ts": "200.0", "user": "U2", "text": "<@U1> 教えて",
+                   "reactions": [{"name": "done", "users": ["U3"]}]}
+
+        answered, kind, _ = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert (answered, kind) == (False, None)
+
+    def test_non_closing_reaction_with_reply_is_answered(self, replies, _history):
+        """非終止符系のリアクションがあっても、後に返信があれば回答済み"""
+        replies.return_value = _thread(("200.0", "U2"), ("250.0", "U1"))
+        mention = {"ts": "200.0", "thread_ts": "200.0", "user": "U2", "text": "<@U1> 教えて",
+                   "reactions": [{"name": "ok_hand", "users": ["U1"]}]}
+
+        answered, kind, _ = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert (answered, kind) == (True, "reply")
+
 
 # --- format_message_data ---
 
@@ -50,6 +91,15 @@ class TestFormatMessageData:
         data = format_message_data(message, "C1", "#general", None, None)
 
         assert data["thread_ts"] == "100.0"
+
+    def test_reaction_is_output_and_defaults_to_none(self):
+        """リアクションのみで拾った件は reaction を出し、なければ None"""
+        message = {"ts": "200.0", "user": "U2", "text": "<@U1> 教えて"}
+
+        with_reaction = format_message_data(message, "C1", "#general", None, None, reaction="ok_hand")
+        without = format_message_data(message, "C1", "#general", None, None)
+
+        assert (with_reaction["reaction"], without["reaction"]) == ("ok_hand", None)
 
 
 # --- get_messages_with_mentions ---
