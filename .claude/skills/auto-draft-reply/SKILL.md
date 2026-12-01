@@ -42,6 +42,7 @@ docker run --volume $PWD:/app slackapp unanswered_mentions.py --token $SLACK_TOK
 
 出力の各件: `timestamp`（メンションの ts）、`thread_ts`（スレッド外なら null）、`author.id`、`text`、
 `reaction`（本人が終止符系でないリアクション（`:ok_hand:` など）だけを付けた件はその名前、なければ null）。
+`check_failed`（返信の確認に API エラーで失敗した件は true）。
 `:done:` 系・チェック系のリアクションと、メンションより後の返信は、対応済みとして出力に入らない。
 0 件ならそう伝えて終わる。
 
@@ -64,6 +65,9 @@ docker run --volume $PWD:/app --volume $PWD/.claude/skills/summarize-thread:/ski
 `reaction` がある件は、本人がリアクションだけで済ませている。依頼・質問に対して
 返信が要るかは本人にしか分からないので、外さずに回答案を作り、Step 5 の question に
 「リアクションのみ（:<名前>:）」と書いて、返信が要るかを尋ねる。
+
+`check_failed` が true の件は、返信済みかもしれない。Step 2 で読んだスレッドに本人の返信が
+メンションより後にあれば「返信済み」として外し、なければ通常どおり回答案を作る。
 
 ### Step 3: 根拠を探す
 

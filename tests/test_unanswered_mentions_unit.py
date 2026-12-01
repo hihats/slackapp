@@ -5,10 +5,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from slack_sdk.errors import SlackApiError
+
 from unanswered_mentions import (
     check_user_reactions_and_replies,
     format_message_data,
     get_messages_with_mentions,
+    search_mentions_by_channel,
 )
 
 
@@ -69,6 +72,16 @@ class TestCheckUserReactionsAndReplies:
 
         assert (answered, kind) == (False, None)
 
+    def test_reply_check_failure_is_not_reported_as_reaction_only(self, replies, _history):
+        """返信の確認に失敗したら、返信済みかもしれないので「リアクションのみ」とは言わない"""
+        replies.side_effect = SlackApiError("failed", {"error": "ratelimited"})
+        mention = {"ts": "200.0", "thread_ts": "200.0", "user": "U2", "text": "<@U1> 教えて",
+                   "reactions": [{"name": "ok_hand", "users": ["U1"]}]}
+
+        result = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert result == (False, "check_failed", None)
+
     def test_non_closing_reaction_with_reply_is_answered(self, replies, _history):
         """非終止符系のリアクションがあっても、後に返信があれば回答済み"""
         replies.return_value = _thread(("200.0", "U2"), ("250.0", "U1"))
@@ -78,6 +91,25 @@ class TestCheckUserReactionsAndReplies:
         answered, kind, _ = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
 
         assert (answered, kind) == (True, "reply")
+
+
+# --- search_mentions_by_channel ---
+
+
+@patch("unanswered_mentions.time.sleep")
+@patch("unanswered_mentions.get_user_info", return_value=None)
+@patch("unanswered_mentions.fetch_channel_history", return_value=[])
+@patch("unanswered_mentions.get_messages_with_mentions")
+class TestSearchMentionsByChannel:
+    def test_reaction_only_mention_carries_reaction_to_output(self, mentions, _history, _user, _sleep):
+        """リアクションだけの件は、未回答一覧の出力に reaction が入る"""
+        mentions.return_value = [{"ts": "200.0", "user": "U2", "text": "<@U1> 教えて",
+                                  "reactions": [{"name": "ok_hand", "users": ["U1"]}]}]
+
+        unanswered, _ = search_mentions_by_channel(
+            MagicMock(), [{"id": "C1", "name": "general"}], "U1", 1, None)
+
+        assert [(m["reaction"], m["check_failed"]) for m in unanswered] == [("ok_hand", False)]
 
 
 # --- format_message_data ---
