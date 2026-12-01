@@ -15,7 +15,8 @@ from cli_args import redact_args
 
 def parse_arguments():
     parser = argparse.ArgumentParser(
-        description='特定のメンションを含むメッセージで、メンション先の人が何もリアクションや返信をしていないメッセージを取得します。',
+        description='特定のメンションを含むメッセージで、メンション先の人が返信も終止符系リアクション（done 系・チェック系）もしていないものを取得します。'
+                    ':ok_hand: などのリアクションだけの件も含み、出力の reaction にその名前を入れます。',
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument('--token', type=str, required=True, help='Slack APIトークン')
@@ -185,10 +186,30 @@ def get_messages_with_mentions(client, channel_id, mentioned_user_id, days_ago):
         print(f"メッセージ取得エラー ({channel_id}): {e}")
         return []
 
-def _reaction_by(message, user_id):
-    """本人が付けたリアクション名を返す。"""
-    return next((r["name"] for r in message.get("reactions", [])
-                 if user_id in r.get("users", [])), None)
+# 了承・確認の意味にもなる :ok_hand: などは含めない。含めると依頼への返信が要る件を取りこぼす
+CLOSING_REACTION_PREFIXES = ("done",)
+CLOSING_REACTION_NAMES = {"white_check_mark", "heavy_check_mark", "ballot_box_with_check"}
+
+
+def _reactions_by(message, user_id):
+    """本人が付けたリアクション名（肌色指定を除く）を返す。"""
+    return [r["name"].split("::")[0] for r in message.get("reactions", [])
+            if user_id in r.get("users", [])]
+
+
+def _is_closing_reaction(name):
+    return name in CLOSING_REACTION_NAMES or name.startswith(CLOSING_REACTION_PREFIXES)
+
+
+def _closing_reaction(reactions):
+    return next((n for n in reactions if _is_closing_reaction(n)), None)
+
+
+def _reaction_only(reactions):
+    """返信がなく、終止符系でないリアクションだけのときの結果。"""
+    if reactions:
+        return False, "reaction_only", reactions[0]
+    return False, None, None
 
 
 def _thread_ts_of(message):
@@ -219,9 +240,10 @@ def _followup_by(client, channel_id, message_ts, user_id):
 
 def check_user_reactions_and_replies(client, channel_id, message, mentioned_user_id):
     """メッセージに対してメンションされたユーザーがリアクションや返信をしているか確認"""
-    reaction = _reaction_by(message, mentioned_user_id)
-    if reaction:
-        return True, "reaction", reaction
+    reactions = _reactions_by(message, mentioned_user_id)
+    closing = _closing_reaction(reactions)
+    if closing:
+        return True, "reaction", closing
     try:
         reply = _reply_after(client, channel_id, _thread_ts_of(message),
                              message["ts"], mentioned_user_id)
@@ -232,7 +254,9 @@ def check_user_reactions_and_replies(client, channel_id, message, mentioned_user
             return True, "followup", followup.get("text", "")[:100]
     except SlackApiError as e:
         print(f"返信チェックエラー: {e}")
-    return False, None, None
+        # 返信済みかもしれないので「リアクションのみ」とは言えない。確認できなかったことを出力に残す
+        return False, "check_failed", None
+    return _reaction_only(reactions)
 
 def get_user_info(client, user_id):
     """ユーザー情報を取得"""
@@ -255,9 +279,14 @@ def _user_summary(user_id, info):
             "real_name": info.get("real_name", "")}
 
 
-def format_message_data(message, channel_id, channel_name, mentioned_user_info, author_info):
-    """メッセージデータをフォーマット"""
+def format_message_data(message, channel_id, channel_name, mentioned_user_info, author_info,
+                        reaction=None, check_failed=False):
+    """メッセージデータをフォーマット。reaction は本人がリアクションだけで済ませた件の名前、
+    check_failed は返信の確認に失敗した件"""
     return {
+        # 返信が要るか人が確かめるため。終止符系でないリアクションだけの件に入る
+        "reaction": reaction,
+        "check_failed": check_failed,
         "channel_id": channel_id,
         "channel_name": channel_name or channel_id,
         "timestamp": message["ts"],
@@ -338,6 +367,34 @@ def search_mentions_with_api(client, mentioned_user_id, days, channel_id, mentio
     # Step 3: 従来の検索メソッドを使用してメッセージを詳細取得
     return search_mentions_by_channel(client, channels, mentioned_user_id, days, mentioned_user_info)
 
+def _unanswered_entry(client, channel_id, channel_name, message, mentioned_user_id,
+                      mentioned_user_info):
+    """未回答なら出力用の dict、対応済みなら None を返す。"""
+    answered, kind, detail = check_user_reactions_and_replies(
+        client, channel_id, message, mentioned_user_id)
+    if answered:
+        return None
+    author_info = get_user_info(client, message.get("user", ""))
+    return format_message_data(
+        message, channel_id, channel_name, mentioned_user_info, author_info,
+        reaction=detail if kind == "reaction_only" else None,
+        check_failed=kind == "check_failed")
+
+
+def _unanswered_in_channel(client, channel_id, channel_name, messages, mentioned_user_id,
+                           mentioned_user_info):
+    unanswered = []
+    for j, message in enumerate(messages):
+        if j % 10 == 0 and j > 0:
+            print(f"    進捗: {j}/{len(messages)}")
+        entry = _unanswered_entry(client, channel_id, channel_name, message,
+                                  mentioned_user_id, mentioned_user_info)
+        if entry:
+            unanswered.append(entry)
+        time.sleep(3)  # conversations.list APIのレート制限対策（Tier 2: 20リクエスト/分）
+    return unanswered
+
+
 def search_mentions_by_channel(client, channels, mentioned_user_id, days, mentioned_user_info):
     """チャンネルごとにメンションを検索し、未回答メッセージを抽出"""
     print("\n=== 従来の検索モード（チャンネルごと） ===")
@@ -360,29 +417,10 @@ def search_mentions_by_channel(client, channels, mentioned_user_id, days, mentio
         print(f"\n[{i+1}/{len(channels)}] {channel_name} に {len(messages_with_mentions)}件のメンション付きメッセージが見つかりました")
         total_mentions += len(messages_with_mentions)
         
-        # 各メッセージの反応をチェック
-        channel_unanswered = []
-        for j, message in enumerate(messages_with_mentions):
-            if j % 10 == 0 and j > 0:
-                print(f"    進捗: {j}/{len(messages_with_mentions)}")
-            
-            # ユーザーが反応しているかチェック
-            has_response, _, _ = check_user_reactions_and_replies(
-                client, channel_id, message, mentioned_user_id
-            )
-            
-            if not has_response:
-                # 投稿者の情報を取得
-                author_info = get_user_info(client, message.get("user", ""))
-                
-                # 未回答メッセージとして記録
-                formatted_message = format_message_data(
-                    message, channel_id, channel_name, mentioned_user_info, author_info
-                )
-                channel_unanswered.append(formatted_message)
-            
-            time.sleep(3)  # conversations.list APIのレート制限対策（Tier 2: 20リクエスト/分）
-        
+        channel_unanswered = _unanswered_in_channel(
+            client, channel_id, channel_name, messages_with_mentions,
+            mentioned_user_id, mentioned_user_info)
+
         all_unanswered_messages.extend(channel_unanswered)
         print(f"  未回答メッセージ: {len(channel_unanswered)}件")
     

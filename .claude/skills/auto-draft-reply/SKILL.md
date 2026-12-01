@@ -4,7 +4,7 @@ description: 指定チャンネルで自分宛てのメンションのうち未�
 argument-hint: "--channel <ID> [--knowledge <蓄積ファイル.md>] [--notes <修正メモ.md>] [--days N]"
 ---
 
-自分宛てのメンションのうち、メンションより後に本人の返信もリアクションもないものに回答案を作る。
+自分宛てのメンションのうち、メンションより後に本人の返信も終止符系リアクション（:done: 系など）もないものに回答案を作る。
 **投稿はしない**。本人が承認した本文とスレッドのリンクを出し、本人が Slack に貼る
 （トークンに chat:write がなく、投稿の最後の一手も人に残すため）。
 
@@ -40,7 +40,10 @@ docker run --volume $PWD:/app slackapp unanswered_mentions.py --token $SLACK_TOK
 （`./output` があると `output/` の下に保存されるため。そのときは
 `output/outputs/draft_replies/` も先に作る）。
 
-出力の各件: `timestamp`（メンションの ts）、`thread_ts`（スレッド外なら null）、`author.id`、`text`。
+出力の各件: `timestamp`（メンションの ts）、`thread_ts`（スレッド外なら null）、`author.id`、`text`、
+`reaction`（本人が終止符系でないリアクション（`:ok_hand:` など）だけを付けた件はその名前、なければ null）。
+`check_failed`（返信の確認に API エラーで失敗した件は true）。
+`:done:` 系・チェック系のリアクションと、メンションより後の返信は、対応済みとして出力に入らない。
 0 件ならそう伝えて終わる。
 
 ### Step 2: スレッドを読み、返答不要なものを外す
@@ -58,6 +61,15 @@ docker run --volume $PWD:/app --volume $PWD/.claude/skills/summarize-thread:/ski
 - お礼・了承だけの投稿
 - 本人は cc だけで、宛先の人が既に返信している
 - 本人に問いかけていない意見・感想
+
+`reaction` がある件は、本人がリアクションだけで済ませている。依頼・質問に対して
+返信が要るかは本人にしか分からないので、外さずに回答案を作り、Step 5 の question に
+「リアクションのみ（:<名前>:）」と書いて、返信が要るかを尋ねる。
+
+`check_failed` が true の件は、返信済みかもしれない（スレッドの返信取得と、スレッド外の
+チャンネル履歴取得のどちらで失敗したかは分からない）。Step 2 で読んだスレッドに本人の返信が
+メンションより後にあれば「返信済み」として外す。なければ回答案を作り、Step 5 の question に
+「返信の確認に失敗（スレッド外の返信は未確認）」と書く。スレッド外の投稿は Step 2 では読めないため。
 
 ### Step 3: 根拠を探す
 
