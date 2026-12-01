@@ -111,6 +111,19 @@ class TestSearchMentionsByChannel:
 
         assert [(m["reaction"], m["check_failed"]) for m in unanswered] == [("ok_hand", False)]
 
+    @patch("unanswered_mentions.fetch_all_thread_replies",
+           side_effect=SlackApiError("failed", {"error": "ratelimited"}))
+    def test_check_failure_is_carried_to_output(self, _replies, mentions, _history, _user, _sleep):
+        """返信の確認に失敗した件は、未回答一覧で reaction が None、check_failed が True になる"""
+        mentions.return_value = [{"ts": "200.0", "thread_ts": "100.0", "user": "U2",
+                                  "text": "<@U1> 教えて",
+                                  "reactions": [{"name": "ok_hand", "users": ["U1"]}]}]
+
+        unanswered, _ = search_mentions_by_channel(
+            MagicMock(), [{"id": "C1", "name": "general"}], "U1", 1, None)
+
+        assert [(m["reaction"], m["check_failed"]) for m in unanswered] == [(None, True)]
+
 
 # --- format_message_data ---
 

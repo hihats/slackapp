@@ -201,6 +201,10 @@ def _is_closing_reaction(name):
     return name in CLOSING_REACTION_NAMES or name.startswith(CLOSING_REACTION_PREFIXES)
 
 
+def _closing_reaction(reactions):
+    return next((n for n in reactions if _is_closing_reaction(n)), None)
+
+
 def _reaction_only(reactions):
     """返信がなく、終止符系でないリアクションだけのときの結果。"""
     if reactions:
@@ -237,7 +241,7 @@ def _followup_by(client, channel_id, message_ts, user_id):
 def check_user_reactions_and_replies(client, channel_id, message, mentioned_user_id):
     """メッセージに対してメンションされたユーザーがリアクションや返信をしているか確認"""
     reactions = _reactions_by(message, mentioned_user_id)
-    closing = next((n for n in reactions if _is_closing_reaction(n)), None)
+    closing = _closing_reaction(reactions)
     if closing:
         return True, "reaction", closing
     try:
