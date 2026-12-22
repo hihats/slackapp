@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 import time
@@ -229,13 +230,22 @@ def _reply_after(client, channel_id, thread_ts, after_ts, user_id):
                  if r.get("user") == user_id and float(r["ts"]) > float(after_ts)), None)
 
 
+def _is_top_level(message):
+    """スレッド外の投稿（スレッドの親は含む）。ブロードキャストされた返信は含まない。"""
+    return message.get("thread_ts") in (None, message["ts"])
+
+
 def _followup_by(client, channel_id, message_ts, user_id):
-    """メッセージから 24 時間以内の、スレッド外の本人の投稿を返す。"""
-    message_time = float(message_ts)
-    pages = fetch_channel_history(client, channel_id, oldest=message_time,
-                                  latest=message_time + 3600 * 24, limit=50)
-    return next((m for page in pages for m in page
-                 if m.get("user") == user_id and float(m["ts"]) > message_time), None)
+    """メッセージの次のスレッド外の投稿が本人のものなら返す。"""
+    # 24 時間は「直後」の定義ではなく、履歴を取る範囲の上限。他の話題への本人の投稿を
+    # 返答とみなすと依頼が埋もれるため、次の 1 件が本人のときだけ返答とする
+    message_time = Decimal(message_ts)
+    pages = fetch_channel_history(client, channel_id, oldest=float(message_time),
+                                  latest=float(message_time) + 3600 * 24, limit=200)
+    later = [m for page in pages for m in page
+             if _is_top_level(m) and Decimal(m["ts"]) > message_time]
+    following = min(later, key=lambda m: Decimal(m["ts"]), default=None)
+    return following if following and following.get("user") == user_id else None
 
 
 def check_user_reactions_and_replies(client, channel_id, message, mentioned_user_id):
@@ -249,7 +259,9 @@ def check_user_reactions_and_replies(client, channel_id, message, mentioned_user
                              message["ts"], mentioned_user_id)
         if reply:
             return True, "reply", reply.get("text", "")[:100]
-        followup = _followup_by(client, channel_id, message["ts"], mentioned_user_id)
+        # スレッド内のメンションには、スレッド外の投稿は返答にならない
+        followup = (_followup_by(client, channel_id, message["ts"], mentioned_user_id)
+                    if _is_top_level(message) else None)
         if followup:
             return True, "followup", followup.get("text", "")[:100]
     except SlackApiError as e:
