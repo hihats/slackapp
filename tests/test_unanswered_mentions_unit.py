@@ -93,6 +93,59 @@ class TestCheckUserReactionsAndReplies:
         assert (answered, kind) == (True, "reply")
 
 
+# --- followup: スレッド外のメンションに、直後のスレッド外の投稿で答えた場合 ---
+
+
+def _post(ts, user, thread_ts=None):
+    post = {"ts": ts, "user": user, "text": "p"}
+    if thread_ts:
+        post["thread_ts"] = thread_ts
+    return post
+
+
+@patch("unanswered_mentions.fetch_all_thread_replies", return_value=[])
+class TestFollowup:
+    def test_next_top_level_post_by_user_answers_top_level_mention(self, _replies):
+        """スレッド外のメンションの次のスレッド外の投稿が本人なら回答済み"""
+        mention = {"ts": "200.0", "user": "U2", "text": "<@U1> 教えて"}
+        history = [[_post("260.0", "U1"), _post("230.0", "U1")]]
+
+        with patch("unanswered_mentions.fetch_channel_history", return_value=history):
+            answered, kind, _ = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert (answered, kind) == (True, "followup")
+
+    def test_other_users_post_in_between_leaves_top_level_mention_unanswered(self, _replies):
+        """間に他の人の投稿が挟まったら、後の本人の投稿は返答とみなさない"""
+        mention = {"ts": "200.0", "user": "U2", "text": "<@U1> 教えて"}
+        history = [[_post("260.0", "U1"), _post("230.0", "U3")]]
+
+        with patch("unanswered_mentions.fetch_channel_history", return_value=history):
+            answered, _, _ = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert answered is False
+
+    def test_thread_reply_in_between_is_not_a_next_post(self, _replies):
+        """スレッド内の返信（ブロードキャスト）は「次の投稿」に数えない"""
+        mention = {"ts": "200.0", "user": "U2", "text": "<@U1> 教えて"}
+        history = [[_post("260.0", "U1"), _post("230.0", "U3", thread_ts="100.0")]]
+
+        with patch("unanswered_mentions.fetch_channel_history", return_value=history):
+            answered, kind, _ = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert (answered, kind) == (True, "followup")
+
+    def test_top_level_post_does_not_answer_mention_inside_thread(self, _replies):
+        """スレッド内のメンションは、本人のスレッド外の投稿では回答済みにならない"""
+        mention = {"ts": "200.0", "thread_ts": "100.0", "user": "U2", "text": "<@U1> 教えて"}
+        history = [[_post("260.0", "U1")]]
+
+        with patch("unanswered_mentions.fetch_channel_history", return_value=history):
+            answered, _, _ = check_user_reactions_and_replies(MagicMock(), "C1", mention, "U1")
+
+        assert answered is False
+
+
 # --- search_mentions_by_channel ---
 
 
